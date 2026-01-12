@@ -33,8 +33,7 @@ cmake_install.cmake
 *.lib
 
 # IDE
-.vscode/launch.json
-.vscode/tasks.json
+.vscode/
 .idea/
 *.swp
 *.swo
