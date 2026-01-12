@@ -1,0 +1,24 @@
+{
+  "cmake.configureOnOpen": true,
+  "cmake.buildDirectory": "${workspaceFolder}/build",
+  "cmake.generator": "Visual Studio 17 2022",
+  "C_Cpp.default.includePath": [
+    "${workspaceFolder}/**"
+  ],
+  "C_Cpp.default.compilerPath": "",
+  "C_Cpp.default.intelliSenseMode": "windows-msvc-x64",
+  "files.associations": {
+    "*.h": "cpp",
+    "*.hpp": "cpp",
+    "iostream": "cpp",
+    "vector": "cpp",
+    "string": "cpp",
+    "fstream": "cpp",
+    "sstream": "cpp",
+    "algorithm": "cpp",
+    "memory": "cpp",
+    "opencv2/opencv.hpp": "cpp"
+  },
+  "C_Cpp.errorSquiggles": "enabled"
+}
+
