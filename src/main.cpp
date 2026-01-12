@@ -37,6 +37,14 @@ private:
     Point2i targetCharacterPosition;
     RectangleResult targetCharacterRect;
     
+    // 통계 정보
+    chrono::steady_clock::time_point trackingStartTime;
+    chrono::steady_clock::time_point lastTargetFoundTime;
+    int totalMoveCount;
+    double totalDistanceMoved;
+    int consecutiveFailures;  // 연속 실패 횟수
+    int maxConsecutiveFailures;  // 최대 허용 연속 실패 횟수
+    
     // 설정
     int captureIntervalMs;
     int keyPressDurationMs;
@@ -45,12 +53,16 @@ private:
     int maxFollowDistance;  // 최대 추적 거리
     bool usePreciseMovement;  // 정밀 이동 사용 여부
     double movementTolerance;  // 목표 도달 허용 오차 (픽셀)
+    int targetLossTimeoutMs;  // 타겟 손실 타임아웃 (밀리초)
     
 public:
     MacroProgram() : isRunning(false), isTracking(false), isMyCharacterLoaded(false),
+                     totalMoveCount(0), totalDistanceMoved(0.0), consecutiveFailures(0),
+                     maxConsecutiveFailures(10),
                      captureIntervalMs(50), keyPressDurationMs(50),
                      templateMatchThreshold(0.8), minFollowDistance(10), maxFollowDistance(500),
-                     usePreciseMovement(true), movementTolerance(5.0) {
+                     usePreciseMovement(true), movementTolerance(5.0),
+                     targetLossTimeoutMs(5000) {  // 5초 타임아웃
         // 정밀 이동 설정
         movementController.setPIDParams(0.8, 0.0, 0.2);  // PID 파라미터
         movementController.setMoveSpeed(150.0);  // 초당 150픽셀 이동 속도
@@ -59,6 +71,7 @@ public:
         cout << "  'M' 키: 내 캐릭터 이미지 로드" << endl;
         cout << "  'T' 키: 추적 시작/중지" << endl;
         cout << "  'P' 키: 현재 화면 캡처 및 저장" << endl;
+        cout << "  F1 키: 긴급 정지 (즉시 중지)" << endl;
         cout << "  ESC 키: 프로그램 종료" << endl;
         cout << "\n설명:" << endl;
         cout << "  1. 먼저 'M' 키로 내 캐릭터 이미지를 로드하세요" << endl;
@@ -68,42 +81,56 @@ public:
     void run() {
         isRunning = true;
         
-        namedWindow("Easy Follow", WINDOW_AUTOSIZE);
-        
-        while (isRunning) {
-            // 화면 캡처
-            Mat screen = screenCapture.captureScreen();
+        try {
+            namedWindow("Easy Follow", WINDOW_AUTOSIZE);
             
-            if (screen.empty()) {
-                cerr << "화면을 캡처할 수 없습니다." << endl;
-                break;
+            while (isRunning) {
+                // 긴급 정지 확인 (F1 키)
+                if (GetAsyncKeyState(VK_F1) & 0x8000) {
+                    emergencyStop();
+                    break;
+                }
+                
+                // 화면 캡처
+                Mat screen = screenCapture.captureScreen();
+                
+                if (screen.empty()) {
+                    cerr << "화면을 캡처할 수 없습니다. 재시도 중..." << endl;
+                    this_thread::sleep_for(chrono::milliseconds(100));
+                    continue;  // break 대신 continue로 재시도
+                }
+                
+                Mat displayFrame = screen.clone();
+                
+                // 내 캐릭터 위치 찾기
+                if (isMyCharacterLoaded && !myCharacterTemplate.empty()) {
+                    findMyCharacter(displayFrame, screen);
+                }
+                
+                // 추적 중이면 다른 캐릭터 찾기 및 이동
+                if (isTracking && isMyCharacterLoaded) {
+                    processTracking(displayFrame, screen);
+                }
+                
+                // UI 표시
+                drawUI(displayFrame);
+                
+                imshow("Easy Follow", displayFrame);
+                
+                // 키 입력 처리
+                handleKeyInput();
+                
+                waitKey(1);
+                this_thread::sleep_for(chrono::milliseconds(captureIntervalMs));
             }
-            
-            Mat displayFrame = screen.clone();
-            
-            // 내 캐릭터 위치 찾기
-            if (isMyCharacterLoaded && !myCharacterTemplate.empty()) {
-                findMyCharacter(displayFrame, screen);
-            }
-            
-            // 추적 중이면 다른 캐릭터 찾기 및 이동
-            if (isTracking && isMyCharacterLoaded) {
-                processTracking(displayFrame, screen);
-            }
-            
-            // UI 표시
-            drawUI(displayFrame);
-            
-            imshow("Easy Follow", displayFrame);
-            
-            // 키 입력 처리
-            handleKeyInput();
-            
-            waitKey(1);
-            this_thread::sleep_for(chrono::milliseconds(captureIntervalMs));
+        } catch (const exception& e) {
+            cerr << "오류 발생: " << e.what() << endl;
+        } catch (...) {
+            cerr << "알 수 없는 오류가 발생했습니다." << endl;
         }
         
         destroyAllWindows();
+        printStatistics();
         cout << "매크로 프로그램 종료" << endl;
     }
     
@@ -133,6 +160,10 @@ private:
         targetCharacterRect = imageRecognizer.findRedRectangle(screen, 100, 0.3, 3.0);
         
         if (targetCharacterRect.found) {
+            // 타겟을 찾았으므로 실패 카운터 리셋
+            consecutiveFailures = 0;
+            lastTargetFoundTime = chrono::steady_clock::now();
+            
             targetCharacterPosition = targetCharacterRect.center;
             
             // 다른 캐릭터 위치 표시
@@ -151,6 +182,10 @@ private:
                 
                 moveToTarget(myCharacterPosition, targetCharacterPosition);
                 
+                // 통계 업데이트
+                totalMoveCount++;
+                totalDistanceMoved += distance;
+                
                 // 경로 표시
                 line(displayFrame, myCharacterPosition, targetCharacterPosition, 
                     Scalar(0, 255, 255), 2);
@@ -166,9 +201,33 @@ private:
                        FONT_HERSHEY_SIMPLEX, 0.6, Scalar(0, 165, 255), 2);
             }
         } else {
-            putText(displayFrame, "Target Character Not Found", 
+            // 타겟을 찾지 못함
+            consecutiveFailures++;
+            
+            // 타겟 손실 시간 확인
+            auto now = chrono::steady_clock::now();
+            auto timeSinceLastFound = chrono::duration_cast<chrono::milliseconds>(
+                now - lastTargetFoundTime).count();
+            
+            string errorMsg = "Target Character Not Found (" + 
+                            to_string(consecutiveFailures) + " failures)";
+            putText(displayFrame, errorMsg, 
                    Point(10, 90),
                    FONT_HERSHEY_SIMPLEX, 0.7, Scalar(0, 0, 255), 2);
+            
+            // 타임아웃 또는 연속 실패 시 경고
+            if (timeSinceLastFound > targetLossTimeoutMs) {
+                putText(displayFrame, "WARNING: Target lost for too long!", 
+                       Point(10, 210),
+                       FONT_HERSHEY_SIMPLEX, 0.6, Scalar(0, 0, 255), 2);
+            }
+            
+            // 연속 실패가 너무 많으면 자동 중지
+            if (consecutiveFailures >= maxConsecutiveFailures) {
+                cout << "경고: 연속 " << maxConsecutiveFailures 
+                     << "회 실패하여 추적을 중지합니다." << endl;
+                isTracking = false;
+            }
         }
     }
     
@@ -236,7 +295,20 @@ private:
         if (isTracking) {
             putText(frame, "Following Red Rectangle Character", Point(10, 120),
                     FONT_HERSHEY_SIMPLEX, 0.6, Scalar(0, 255, 0), 2);
+            
+            // 통계 정보 표시
+            auto now = chrono::steady_clock::now();
+            auto duration = chrono::duration_cast<chrono::seconds>(
+                now - trackingStartTime).count();
+            string statsText = "Time: " + to_string(duration) + "s | Moves: " + 
+                              to_string(totalMoveCount);
+            putText(frame, statsText, Point(10, 240),
+                    FONT_HERSHEY_SIMPLEX, 0.5, Scalar(255, 255, 255), 1);
         }
+        
+        // 긴급 정지 안내
+        putText(frame, "F1: Emergency Stop", Point(10, frame.rows - 20),
+                FONT_HERSHEY_SIMPLEX, 0.5, Scalar(0, 165, 255), 1);
     }
     
     void handleKeyInput() {
@@ -256,7 +328,17 @@ private:
             case 'T':
                 if (isMyCharacterLoaded) {
                     isTracking = !isTracking;
-                    cout << (isTracking ? "추적 시작" : "추적 중지") << endl;
+                    if (isTracking) {
+                        trackingStartTime = chrono::steady_clock::now();
+                        lastTargetFoundTime = trackingStartTime;
+                        totalMoveCount = 0;
+                        totalDistanceMoved = 0.0;
+                        consecutiveFailures = 0;
+                        cout << "추적 시작" << endl;
+                    } else {
+                        cout << "추적 중지" << endl;
+                        printStatistics();
+                    }
                 } else {
                     cout << "먼저 내 캐릭터 이미지를 로드하세요 (M 키)" << endl;
                 }
@@ -295,6 +377,32 @@ private:
                              ".png";
             imwrite(filename, screen);
             cout << "화면 저장 완료: " << filename << endl;
+        }
+    }
+    
+    void emergencyStop() {
+        cout << "\n!!! 긴급 정지 !!!" << endl;
+        isTracking = false;
+        isRunning = false;
+        printStatistics();
+    }
+    
+    void printStatistics() {
+        if (isTracking || totalMoveCount > 0) {
+            auto now = chrono::steady_clock::now();
+            auto duration = chrono::duration_cast<chrono::seconds>(
+                now - trackingStartTime).count();
+            
+            cout << "\n=== 통계 정보 ===" << endl;
+            cout << "추적 시간: " << duration << "초" << endl;
+            cout << "이동 횟수: " << totalMoveCount << "회" << endl;
+            cout << "총 이동 거리: " << static_cast<int>(totalDistanceMoved) << "픽셀" << endl;
+            if (duration > 0) {
+                cout << "평균 이동 속도: " 
+                     << static_cast<int>(totalDistanceMoved / duration) << "픽셀/초" << endl;
+            }
+            cout << "연속 실패 횟수: " << consecutiveFailures << "회" << endl;
+            cout << "=================" << endl;
         }
     }
 };
